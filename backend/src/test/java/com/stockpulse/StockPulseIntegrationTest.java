@@ -349,6 +349,84 @@ class StockPulseIntegrationTest {
                 .andExpect(status().isOk());
     }
 
+    @Test
+    void editAndAcceptPricingSuggestionWorkflowAndValidation() throws Exception {
+        // PRD-005 starts at $49.99; mock AI recommends $59.99
+        MvcResult suggestRes = mockMvc.perform(post("/products/PRD-005/suggest-pricing"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.recommendedPrice").value(59.99))
+                .andReturn();
+        long suggestionId = objectMapper.readTree(suggestRes.getResponse().getContentAsString()).get("id").asLong();
+
+        // Reject zero and negative approved prices (suggestion remains PENDING)
+        mockMvc.perform(patch("/pricing-suggestions/{id}", suggestionId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\": \"ACCEPTED\", \"approvedPrice\": 0}"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(patch("/pricing-suggestions/{id}", suggestionId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\": \"ACCEPTED\", \"approvedPrice\": -12.50}"))
+                .andExpect(status().isBadRequest());
+
+        // Reject unreasonable price changes (< 0.20x or > 5.00x of $49.99)
+        mockMvc.perform(patch("/pricing-suggestions/{id}", suggestionId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\": \"ACCEPTED\", \"approvedPrice\": 5.00}"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(patch("/pricing-suggestions/{id}", suggestionId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\": \"ACCEPTED\", \"approvedPrice\": 500.00}"))
+                .andExpect(status().isBadRequest());
+
+        // Reject approvedPrice when status is REJECTED
+        mockMvc.perform(patch("/pricing-suggestions/{id}", suggestionId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\": \"REJECTED\", \"approvedPrice\": 52.00}"))
+                .andExpect(status().isBadRequest());
+
+        // Accept with merchant-edited price $52.00
+        mockMvc.perform(patch("/pricing-suggestions/{id}", suggestionId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\": \"ACCEPTED\", \"approvedPrice\": 52.00}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACCEPTED"))
+                .andExpect(jsonPath("$.recommendedPrice").value(59.99))
+                .andExpect(jsonPath("$.merchantApprovedPrice").value(52.00));
+
+        // Verify original AI recommendation preserved and Product updated to merchant price
+        PricingSuggestion saved = pricingSuggestionRepository.findById(suggestionId).orElseThrow();
+        assertEquals(new BigDecimal("59.99"), saved.getRecommendedPrice());
+        assertEquals(new BigDecimal("52.00"), saved.getMerchantApprovedPrice());
+        assertEquals(SuggestionStatus.ACCEPTED, saved.getStatus());
+
+        Product prd005 = productRepository.findById("PRD-005").orElseThrow();
+        assertEquals(new BigDecimal("52.00"), prd005.getCurrentPrice());
+        assertEquals(ProductStatus.ACTIVE, prd005.getStatus());
+
+        mockMvc.perform(get("/products/PRD-005/price-history"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(2)))
+                .andExpect(jsonPath("$[1].price").value(52.00));
+
+        // Verify accepting without approvedPrice still applies AI-recommended price
+        MvcResult secondSuggestRes = mockMvc.perform(post("/products/PRD-005/suggest-pricing"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        long secondId = objectMapper.readTree(secondSuggestRes.getResponse().getContentAsString()).get("id").asLong();
+
+        mockMvc.perform(patch("/pricing-suggestions/{id}", secondId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\": \"ACCEPTED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.recommendedPrice").value(59.99))
+                .andExpect(jsonPath("$.merchantApprovedPrice").value(59.99));
+
+        Product prd005AfterAiAccept = productRepository.findById("PRD-005").orElseThrow();
+        assertEquals(new BigDecimal("59.99"), prd005AfterAiAccept.getCurrentPrice());
+    }
+
     private void waitForAsyncCompletion() throws InterruptedException {
         Thread.sleep(600);
     }

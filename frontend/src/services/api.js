@@ -34,8 +34,10 @@ export const api = {
   getAllSuggestions: () => client.get('/suggestions').then((r) => r.data),
   suggestPricing: (id) => client.post(`/products/${id}/suggest-pricing`).then((r) => r.data),
   suggestReorder: (id) => client.post(`/products/${id}/suggest-reorder`).then((r) => r.data),
-  decidePricingSuggestion: (id, status) =>
-    client.patch(`/pricing-suggestions/${id}`, { status }).then((r) => r.data),
+  decidePricingSuggestion: (id, status, approvedPrice = null) => {
+    const payload = approvedPrice != null ? { status, approvedPrice } : { status };
+    return client.patch(`/pricing-suggestions/${id}`, payload).then((r) => r.data);
+  },
   decideReorderSuggestion: (id, status) =>
     client.patch(`/reorder-suggestions/${id}`, { status }).then((r) => r.data),
 

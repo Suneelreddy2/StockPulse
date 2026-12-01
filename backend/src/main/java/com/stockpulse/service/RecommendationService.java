@@ -20,11 +20,13 @@ import com.stockpulse.strategy.RuleBasedReorderStrategy;
 import com.stockpulse.strategy.StrategyRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -44,6 +46,8 @@ public class RecommendationService {
     private final RuleBasedPricingStrategy ruleBasedPricingStrategy;
     private final RuleBasedReorderStrategy ruleBasedReorderStrategy;
     private final Executor stockPulseExecutor;
+    private final BigDecimal minApprovedMultiplier;
+    private final BigDecimal maxApprovedMultiplier;
 
     private final ConcurrentHashMap<String, Object> deduplicationLocks = new ConcurrentHashMap<>();
 
@@ -57,7 +61,9 @@ public class RecommendationService {
             StrategyRegistry strategyRegistry,
             RuleBasedPricingStrategy ruleBasedPricingStrategy,
             RuleBasedReorderStrategy ruleBasedReorderStrategy,
-            Executor stockPulseExecutor) {
+            Executor stockPulseExecutor,
+            @Value("${stockpulse.pricing.min-approved-multiplier:0.20}") BigDecimal minApprovedMultiplier,
+            @Value("${stockpulse.pricing.max-approved-multiplier:5.00}") BigDecimal maxApprovedMultiplier) {
         this.productRepository = productRepository;
         this.pricingSuggestionRepository = pricingSuggestionRepository;
         this.reorderSuggestionRepository = reorderSuggestionRepository;
@@ -68,6 +74,8 @@ public class RecommendationService {
         this.ruleBasedPricingStrategy = ruleBasedPricingStrategy;
         this.ruleBasedReorderStrategy = ruleBasedReorderStrategy;
         this.stockPulseExecutor = stockPulseExecutor;
+        this.minApprovedMultiplier = minApprovedMultiplier;
+        this.maxApprovedMultiplier = maxApprovedMultiplier;
     }
 
     @Transactional
@@ -167,9 +175,18 @@ public class RecommendationService {
 
     @Transactional
     public PricingSuggestionResponse decidePricingSuggestion(Long suggestionId, SuggestionStatus decision) {
+        return decidePricingSuggestion(suggestionId, decision, null);
+    }
+
+    @Transactional
+    public PricingSuggestionResponse decidePricingSuggestion(Long suggestionId, SuggestionStatus decision, BigDecimal approvedPrice) {
         if (decision != SuggestionStatus.ACCEPTED && decision != SuggestionStatus.REJECTED) {
             throw new IllegalArgumentException("Decision status must be ACCEPTED or REJECTED");
         }
+        if (decision == SuggestionStatus.REJECTED && approvedPrice != null) {
+            throw new IllegalArgumentException("approvedPrice cannot be supplied when rejecting a pricing suggestion");
+        }
+
         PricingSuggestion suggestion = pricingSuggestionRepository.findById(suggestionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Pricing suggestion not found: " + suggestionId));
 
@@ -178,21 +195,33 @@ public class RecommendationService {
                     "Pricing suggestion " + suggestionId + " is already " + suggestion.getStatus());
         }
 
-        suggestion.setStatus(decision);
         Product product = suggestion.getProduct();
 
         if (decision == SuggestionStatus.ACCEPTED) {
+            BigDecimal finalPrice = resolveAndValidateApprovedPrice(product, suggestion, approvedPrice);
             BigDecimal previousPrice = product.getCurrentPrice();
-            product.applyApprovedPrice(suggestion.getRecommendedPrice());
+
+            // Preserve original AI recommendedPrice; record merchantApprovedPrice separately for audit
+            suggestion.setMerchantApprovedPrice(finalPrice);
+            product.applyApprovedPrice(finalPrice);
+
+            boolean wasEdited = finalPrice.compareTo(suggestion.getRecommendedPrice()) != 0;
+            String note = wasEdited
+                    ? String.format("Merchant edited & approved suggestion #%d (AI suggested $%s, approved $%s)",
+                            suggestion.getId(), suggestion.getRecommendedPrice(), finalPrice)
+                    : String.format("Approved suggestion #%d (%s)",
+                            suggestion.getId(), suggestion.getStrategyUsed());
+
             priceHistoryRepository.save(new PriceHistory(
                     product,
                     previousPrice,
-                    suggestion.getRecommendedPrice(),
+                    finalPrice,
                     suggestion.getTriggerReason(),
-                    "Approved suggestion #" + suggestion.getId() + " (" + suggestion.getStrategyUsed() + ")"
+                    note
             ));
         }
 
+        suggestion.setStatus(decision);
         pricingSuggestionRepository.save(suggestion);
 
         boolean hasOtherPending = pricingSuggestionRepository.existsByProductIdAndStatus(
@@ -201,6 +230,35 @@ public class RecommendationService {
         productRepository.save(product);
 
         return PricingSuggestionResponse.from(suggestion);
+    }
+
+    private BigDecimal resolveAndValidateApprovedPrice(
+            Product product, PricingSuggestion suggestion, BigDecimal approvedPrice) {
+        if (approvedPrice == null) {
+            return suggestion.getRecommendedPrice();
+        }
+        if (approvedPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Approved price must be greater than zero");
+        }
+
+        BigDecimal normalized = approvedPrice.setScale(2, RoundingMode.HALF_UP);
+        if (normalized.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Approved price must be at least $0.01");
+        }
+
+        BigDecimal basePrice = product.getCurrentPrice();
+        BigDecimal minAllowed = basePrice.multiply(minApprovedMultiplier)
+                .setScale(2, RoundingMode.HALF_UP)
+                .max(new BigDecimal("0.01"));
+        BigDecimal maxAllowed = basePrice.multiply(maxApprovedMultiplier)
+                .setScale(2, RoundingMode.HALF_UP);
+
+        if (normalized.compareTo(minAllowed) < 0 || normalized.compareTo(maxAllowed) > 0) {
+            throw new IllegalArgumentException(String.format(
+                    "Approved price $%s is outside allowed bounds ($%s - $%s based on current price $%s)",
+                    normalized, minAllowed, maxAllowed, basePrice));
+        }
+        return normalized;
     }
 
     @Transactional

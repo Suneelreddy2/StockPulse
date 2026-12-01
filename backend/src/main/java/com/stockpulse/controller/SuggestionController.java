@@ -33,7 +33,8 @@ public class SuggestionController {
     public ResponseEntity<PricingSuggestionResponse> decidePricingSuggestion(
             @PathVariable Long id,
             @Valid @RequestBody SuggestionDecisionRequest request) {
-        return ResponseEntity.ok(recommendationService.decidePricingSuggestion(id, request.status()));
+        return ResponseEntity.ok(recommendationService.decidePricingSuggestion(
+                id, request.status(), request.approvedPrice()));
     }
 
     @PostMapping("/products/{id}/suggest-reorder")

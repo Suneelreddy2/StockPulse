@@ -232,18 +232,27 @@ export default function App() {
     });
   };
 
-  const handleDecidePricing = async (suggestionId, status) => {
+  const handleDecidePricing = async (suggestionId, status, approvedPrice = null) => {
     setActionLoading(`pricing-${suggestionId}`);
     try {
-      const res = await api.decidePricingSuggestion(suggestionId, status);
+      const res = await api.decidePricingSuggestion(suggestionId, status, approvedPrice);
+      const finalPrice = Number(res.merchantApprovedPrice ?? res.recommendedPrice);
+      const aiPrice = Number(res.recommendedPrice);
+      const wasEdited = status === 'ACCEPTED' && Math.abs(finalPrice - aiPrice) >= 0.005;
+
       addToast(
         status === 'ACCEPTED'
-          ? `Approved price update for ${res.productName}: $${Number(res.recommendedPrice).toFixed(2)} is now live!`
+          ? wasEdited
+            ? `Approved merchant-edited price for ${res.productName}: $${finalPrice.toFixed(2)} is now live (AI suggested $${aiPrice.toFixed(2)}).`
+            : `Approved AI price update for ${res.productName}: $${finalPrice.toFixed(2)} is now live!`
           : `Rejected pricing suggestion for ${res.productName}. Current price unchanged.`
       );
       await fetchAll(false);
+      return { ok: true, data: res };
     } catch (err) {
-      addToast(extractError(err), 'error');
+      const message = extractError(err);
+      addToast(message, 'error');
+      return { ok: false, message };
     } finally {
       setActionLoading(null);
     }

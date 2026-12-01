@@ -25,6 +25,9 @@ public class PricingSuggestion {
     @Column(name = "recommended_price", nullable = false, precision = 10, scale = 2)
     private BigDecimal recommendedPrice;
 
+    @Column(name = "merchant_approved_price", precision = 10, scale = 2)
+    private BigDecimal merchantApprovedPrice;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 16)
     private PriceDirection direction;
@@ -92,6 +95,9 @@ public class PricingSuggestion {
 
     public BigDecimal getRecommendedPrice() { return recommendedPrice; }
     public void setRecommendedPrice(BigDecimal recommendedPrice) { this.recommendedPrice = recommendedPrice; }
+
+    public BigDecimal getMerchantApprovedPrice() { return merchantApprovedPrice; }
+    public void setMerchantApprovedPrice(BigDecimal merchantApprovedPrice) { this.merchantApprovedPrice = merchantApprovedPrice; }
 
     public PriceDirection getDirection() { return direction; }
     public void setDirection(PriceDirection direction) { this.direction = direction; }
