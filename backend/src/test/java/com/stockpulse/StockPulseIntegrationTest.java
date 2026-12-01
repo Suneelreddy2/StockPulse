@@ -347,6 +347,31 @@ class StockPulseIntegrationTest {
 
         mockMvc.perform(post("/products/PRD-001/suggest-pricing/stream"))
                 .andExpect(status().isOk());
+
+        mockMvc.perform(post("/products/PRD-DOES-NOT-EXIST/suggest-pricing/stream"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void malformedJsonReturnsBadRequestAndRestockPreservesPriceReviewPending() throws Exception {
+        mockMvc.perform(post("/products")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"category\": \"INVALID_CATEGORY\"}"))
+                .andExpect(status().isBadRequest());
+
+        // PRD-003 starts in PRICE_REVIEW_PENDING with a PENDING pricing suggestion and stock=8.
+        // Deplete stock to 0 -> OUT_OF_STOCK, then restock via PATCH /stock -> PRICE_REVIEW_PENDING must be preserved.
+        mockMvc.perform(post("/products/PRD-003/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quantity\": 8}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("OUT_OF_STOCK"));
+
+        mockMvc.perform(patch("/products/PRD-003/stock")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"stockLevel\": 25}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PRICE_REVIEW_PENDING"));
     }
 
     @Test

@@ -30,6 +30,9 @@ public class AIResponseParser {
     }
 
     public PricingDecision parseAndValidatePricing(String rawResponse, BigDecimal currentPrice) {
+        if (currentPrice == null || currentPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Current price must be positive");
+        }
         String json = stripMarkdownFences(rawResponse);
         try {
             JsonNode root = objectMapper.readTree(json);

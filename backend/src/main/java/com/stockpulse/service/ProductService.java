@@ -6,6 +6,7 @@ import com.stockpulse.entity.PriceHistory;
 import com.stockpulse.entity.Product;
 import com.stockpulse.enums.Category;
 import com.stockpulse.enums.ProductStatus;
+import com.stockpulse.enums.SuggestionStatus;
 import com.stockpulse.enums.TriggerReason;
 import com.stockpulse.event.InventorySignalEvent;
 import com.stockpulse.exception.DuplicateResourceException;
@@ -13,6 +14,7 @@ import com.stockpulse.exception.InvalidStateException;
 import com.stockpulse.exception.ResourceNotFoundException;
 import com.stockpulse.repository.InventorySnapshotRepository;
 import com.stockpulse.repository.PriceHistoryRepository;
+import com.stockpulse.repository.PricingSuggestionRepository;
 import com.stockpulse.repository.ProductRepository;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -27,6 +29,7 @@ public class ProductService {
     private final ProductRepository productRepository;
     private final InventorySnapshotRepository inventorySnapshotRepository;
     private final PriceHistoryRepository priceHistoryRepository;
+    private final PricingSuggestionRepository pricingSuggestionRepository;
     private final CategoryMetricsService categoryMetricsService;
     private final ApplicationEventPublisher eventPublisher;
 
@@ -34,11 +37,13 @@ public class ProductService {
             ProductRepository productRepository,
             InventorySnapshotRepository inventorySnapshotRepository,
             PriceHistoryRepository priceHistoryRepository,
+            PricingSuggestionRepository pricingSuggestionRepository,
             CategoryMetricsService categoryMetricsService,
             ApplicationEventPublisher eventPublisher) {
         this.productRepository = productRepository;
         this.inventorySnapshotRepository = inventorySnapshotRepository;
         this.priceHistoryRepository = priceHistoryRepository;
+        this.pricingSuggestionRepository = pricingSuggestionRepository;
         this.categoryMetricsService = categoryMetricsService;
         this.eventPublisher = eventPublisher;
     }
@@ -127,6 +132,10 @@ public class ProductService {
     public ProductResponse updateStock(String id, UpdateStockRequest request) {
         Product product = findProductOrThrow(id);
         product.updateStock(request.stockLevel());
+        if (product.getStockLevel() > 0
+                && pricingSuggestionRepository.existsByProductIdAndStatus(id, SuggestionStatus.PENDING)) {
+            product.markPriceReviewPending();
+        }
         if (request.demandVelocity() != null) {
             product.setDemandVelocity(request.demandVelocity());
         }

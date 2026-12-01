@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Package,
   AlertTriangle,
@@ -67,6 +67,7 @@ export default function DashboardPage({
   const [selectedProductId, setSelectedProductId] = useState('PRD-001');
   const [priceHistory, setPriceHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const loadedProductIdRef = useRef(null);
 
   useEffect(() => {
     if (!products?.length) return;
@@ -78,33 +79,24 @@ export default function DashboardPage({
   useEffect(() => {
     if (!selectedProductId) return;
     let active = true;
-    setHistoryLoading(true);
+    const isProductSwitch = loadedProductIdRef.current !== selectedProductId;
+    if (isProductSwitch) {
+      setHistoryLoading(true);
+    }
     api
       .getPriceHistory(selectedProductId)
       .then((data) => {
-        if (active) setPriceHistory(data || []);
+        if (active) {
+          loadedProductIdRef.current = selectedProductId;
+          setPriceHistory(data || []);
+        }
       })
       .catch(() => {
-        if (active) setPriceHistory([]);
+        if (active && isProductSwitch) setPriceHistory([]);
       })
       .finally(() => {
-        if (active) setHistoryLoading(false);
+        if (active && isProductSwitch) setHistoryLoading(false);
       });
-    return () => {
-      active = false;
-    };
-  }, [selectedProductId]);
-
-  // Smooth background refresh of selected product's price history without flicker
-  useEffect(() => {
-    if (!selectedProductId) return;
-    let active = true;
-    api
-      .getPriceHistory(selectedProductId)
-      .then((data) => {
-        if (active && data) setPriceHistory(data);
-      })
-      .catch(() => {});
     return () => {
       active = false;
     };

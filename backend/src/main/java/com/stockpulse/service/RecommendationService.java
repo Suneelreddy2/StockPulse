@@ -23,6 +23,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.math.BigDecimal;
@@ -46,6 +47,7 @@ public class RecommendationService {
     private final RuleBasedPricingStrategy ruleBasedPricingStrategy;
     private final RuleBasedReorderStrategy ruleBasedReorderStrategy;
     private final Executor stockPulseExecutor;
+    private final TransactionTemplate transactionTemplate;
     private final BigDecimal minApprovedMultiplier;
     private final BigDecimal maxApprovedMultiplier;
 
@@ -62,6 +64,7 @@ public class RecommendationService {
             RuleBasedPricingStrategy ruleBasedPricingStrategy,
             RuleBasedReorderStrategy ruleBasedReorderStrategy,
             Executor stockPulseExecutor,
+            TransactionTemplate transactionTemplate,
             @Value("${stockpulse.pricing.min-approved-multiplier:0.20}") BigDecimal minApprovedMultiplier,
             @Value("${stockpulse.pricing.max-approved-multiplier:5.00}") BigDecimal maxApprovedMultiplier) {
         this.productRepository = productRepository;
@@ -74,6 +77,7 @@ public class RecommendationService {
         this.ruleBasedPricingStrategy = ruleBasedPricingStrategy;
         this.ruleBasedReorderStrategy = ruleBasedReorderStrategy;
         this.stockPulseExecutor = stockPulseExecutor;
+        this.transactionTemplate = transactionTemplate;
         this.minApprovedMultiplier = minApprovedMultiplier;
         this.maxApprovedMultiplier = maxApprovedMultiplier;
     }
@@ -104,6 +108,8 @@ public class RecommendationService {
      * Bonus SSE endpoint: streams analysis progress and AI reasoning tokens before persisting the suggestion.
      */
     public SseEmitter streamManualPricingSuggestion(String productId) {
+        // Validate product existence synchronously so missing SKUs fail immediately with 404
+        findProductOrThrow(productId);
         SseEmitter emitter = new SseEmitter(30_000L);
         stockPulseExecutor.execute(() -> {
             try {
@@ -116,7 +122,8 @@ public class RecommendationService {
 
                 PricingDecision decision = executePricingWithSafetyFallback(context);
 
-                String[] words = decision.reasoning().split(" ");
+                String reasoning = decision.reasoning() != null ? decision.reasoning() : "";
+                String[] words = reasoning.isBlank() ? new String[0] : reasoning.split(" ");
                 StringBuilder chunk = new StringBuilder();
                 for (int i = 0; i < words.length; i++) {
                     chunk.append(words[i]).append(i < words.length - 1 ? " " : "");
@@ -127,11 +134,22 @@ public class RecommendationService {
                     }
                 }
 
-                PricingSuggestion saved = persistPricingSuggestion(product, decision, TriggerReason.MANUAL);
-                emitter.send(SseEmitter.event().name("complete").data(PricingSuggestionResponse.from(saved)));
+                // Re-fetch inside transaction to avoid overwriting concurrent stock/price mutations
+                PricingSuggestionResponse response = transactionTemplate.execute(status -> {
+                    Product freshProduct = findProductOrThrow(productId);
+                    PricingSuggestion saved = persistPricingSuggestion(freshProduct, decision, TriggerReason.MANUAL);
+                    return PricingSuggestionResponse.from(saved);
+                });
+                emitter.send(SseEmitter.event().name("complete").data(response));
                 emitter.complete();
             } catch (Exception ex) {
                 log.warn("SSE pricing stream failed for product {}: {}", productId, ex.getMessage());
+                try {
+                    emitter.send(SseEmitter.event().name("error").data(
+                            ex.getMessage() != null ? ex.getMessage() : "Streaming failed"));
+                } catch (Exception ignored) {
+                    // Client may already have disconnected
+                }
                 emitter.completeWithError(ex);
             }
         });
@@ -333,38 +351,42 @@ public class RecommendationService {
         return new PendingSuggestionsResponse(pricing, reorder);
     }
 
-    @Transactional
     protected PricingSuggestion persistPricingSuggestion(Product product, PricingDecision decision, TriggerReason triggerReason) {
-        PricingSuggestion suggestion = new PricingSuggestion(
-                product,
-                product.getCurrentPrice(),
-                decision.recommendedPrice(),
-                decision.direction(),
-                decision.confidence(),
-                decision.reasoning(),
-                triggerReason,
-                decision.flaggedForReview(),
-                decision.strategyUsed()
-        );
-        PricingSuggestion saved = pricingSuggestionRepository.save(suggestion);
-        product.markPriceReviewPending();
-        productRepository.save(product);
-        return saved;
+        return transactionTemplate.execute(status -> {
+            Product managedProduct = findProductOrThrow(product.getId());
+            PricingSuggestion suggestion = new PricingSuggestion(
+                    managedProduct,
+                    managedProduct.getCurrentPrice(),
+                    decision.recommendedPrice(),
+                    decision.direction(),
+                    decision.confidence(),
+                    decision.reasoning(),
+                    triggerReason,
+                    decision.flaggedForReview(),
+                    decision.strategyUsed()
+            );
+            PricingSuggestion saved = pricingSuggestionRepository.save(suggestion);
+            managedProduct.markPriceReviewPending();
+            productRepository.save(managedProduct);
+            return saved;
+        });
     }
 
-    @Transactional
     protected ReorderSuggestion persistReorderSuggestion(Product product, ReorderDecision decision, TriggerReason triggerReason) {
-        ReorderSuggestion suggestion = new ReorderSuggestion(
-                product,
-                product.getStockLevel(),
-                decision.recommendedQuantity(),
-                decision.suggestedLeadTimeDays(),
-                decision.confidence(),
-                decision.reasoning(),
-                triggerReason,
-                decision.strategyUsed()
-        );
-        return reorderSuggestionRepository.save(suggestion);
+        return transactionTemplate.execute(status -> {
+            Product managedProduct = findProductOrThrow(product.getId());
+            ReorderSuggestion suggestion = new ReorderSuggestion(
+                    managedProduct,
+                    managedProduct.getStockLevel(),
+                    decision.recommendedQuantity(),
+                    decision.suggestedLeadTimeDays(),
+                    decision.confidence(),
+                    decision.reasoning(),
+                    triggerReason,
+                    decision.strategyUsed()
+            );
+            return reorderSuggestionRepository.save(suggestion);
+        });
     }
 
     private PricingDecision executePricingWithSafetyFallback(AdvisorContext context) {

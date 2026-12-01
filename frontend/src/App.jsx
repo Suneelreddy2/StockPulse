@@ -41,6 +41,7 @@ export default function App() {
   const [actionLoading, setActionLoading] = useState(null);
   const [toasts, setToasts] = useState([]);
   const fetchingRef = useRef(false);
+  const streamAbortRef = useRef(null);
 
   const [streamState, setStreamState] = useState({
     open: false,
@@ -109,6 +110,12 @@ export default function App() {
   useEffect(() => {
     fetchAll(true);
   }, [fetchAll]);
+
+  useEffect(() => {
+    return () => {
+      streamAbortRef.current?.abort();
+    };
+  }, []);
 
   // Poll backend every 4 seconds to surface async agentic recommendations immediately
   usePolling(() => fetchAll(false), 4000, true);
@@ -194,6 +201,10 @@ export default function App() {
   };
 
   const handleStreamPricing = (product) => {
+    streamAbortRef.current?.abort();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
     setStreamState({
       open: true,
       productName: `${product.name} (${product.id})`,
@@ -205,6 +216,7 @@ export default function App() {
     });
 
     api.streamPricingSuggestion(product.id, {
+      signal: controller.signal,
       onStatus: (status) =>
         setStreamState((prev) => ({ ...prev, status })),
       onToken: (token) =>
@@ -230,6 +242,12 @@ export default function App() {
         }));
       },
     });
+  };
+
+  const handleCloseStreamModal = () => {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    setStreamState((prev) => ({ ...prev, open: false, streaming: false }));
   };
 
   const handleDecidePricing = async (suggestionId, status, approvedPrice = null) => {
@@ -402,7 +420,7 @@ export default function App() {
 
       <StreamReasoningModal
         streamState={streamState}
-        onClose={() => setStreamState((prev) => ({ ...prev, open: false }))}
+        onClose={handleCloseStreamModal}
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

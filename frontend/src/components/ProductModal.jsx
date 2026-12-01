@@ -1,18 +1,26 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 
+const INITIAL_PRODUCT_FORM = {
+  sku: '',
+  name: '',
+  category: 'ELECTRONICS',
+  currentPrice: '29.99',
+  stockLevel: '25',
+  reorderThreshold: '15',
+  demandVelocity: '3',
+  costPrice: '',
+  supplierId: '',
+};
+
 export function CreateProductModal({ isOpen, onClose, onSubmit, submitting }) {
-  const [form, setForm] = useState({
-    sku: '',
-    name: '',
-    category: 'ELECTRONICS',
-    currentPrice: '29.99',
-    stockLevel: '25',
-    reorderThreshold: '15',
-    demandVelocity: '3',
-    costPrice: '',
-    supplierId: '',
-  });
+  const [form, setForm] = useState(INITIAL_PRODUCT_FORM);
+
+  useEffect(() => {
+    if (isOpen) {
+      setForm(INITIAL_PRODUCT_FORM);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

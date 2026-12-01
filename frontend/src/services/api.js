@@ -47,11 +47,46 @@ export const api = {
     client.put('/strategies/active', { strategy }).then((r) => r.data),
 
   // SSE Streaming Pricing Suggestion
-  streamPricingSuggestion: async (productId, { onStatus, onToken, onComplete, onError }) => {
+  streamPricingSuggestion: async (productId, { onStatus, onToken, onComplete, onError, signal }) => {
+    let completed = false;
+    let errored = false;
+
+    const processEventBlock = (block) => {
+      if (!block.trim()) return;
+      const lines = block.split('\n');
+      let eventName = 'message';
+      const dataLines = [];
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim());
+        }
+      }
+      const payload = dataLines.join('\n');
+      if (eventName === 'status' && onStatus) onStatus(payload);
+      if (eventName === 'token' && onToken) onToken(payload);
+      if (eventName === 'error') {
+        errored = true;
+        if (onError) onError(new Error(payload || 'Streaming failed'));
+      }
+      if (eventName === 'complete') {
+        completed = true;
+        if (onComplete) {
+          try {
+            onComplete(JSON.parse(payload));
+          } catch {
+            onComplete(payload);
+          }
+        }
+      }
+    };
+
     try {
       const response = await fetch(`${API_BASE_URL}/products/${productId}/suggest-pricing/stream`, {
         method: 'POST',
         headers: { Accept: 'text/event-stream' },
+        signal,
       });
       if (!response.ok || !response.body) {
         throw new Error(`HTTP ${response.status}`);
@@ -63,35 +98,25 @@ export const api = {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
         const parts = buffer.split('\n\n');
         buffer = parts.pop() || '';
-
         for (const block of parts) {
-          const lines = block.split('\n');
-          let eventName = 'message';
-          const dataLines = [];
-          for (const line of lines) {
-            if (line.startsWith('event:')) {
-              eventName = line.slice(6).trim();
-            } else if (line.startsWith('data:')) {
-              dataLines.push(line.slice(5).trim());
-            }
-          }
-          const payload = dataLines.join('\n');
-          if (eventName === 'status' && onStatus) onStatus(payload);
-          if (eventName === 'token' && onToken) onToken(payload);
-          if (eventName === 'complete' && onComplete) {
-            try {
-              onComplete(JSON.parse(payload));
-            } catch {
-              onComplete(payload);
-            }
-          }
+          processEventBlock(block);
         }
       }
+
+      buffer += decoder.decode().replace(/\r\n/g, '\n');
+      if (buffer.trim()) {
+        processEventBlock(buffer);
+      }
+
+      if (!completed && !errored && !signal?.aborted && onError) {
+        onError(new Error('Streaming connection closed before completion'));
+      }
     } catch (err) {
-      if (onError) onError(err);
+      if (err?.name === 'AbortError' || signal?.aborted) return;
+      if (!errored && onError) onError(err);
     }
   },
 };

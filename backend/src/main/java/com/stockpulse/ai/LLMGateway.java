@@ -7,10 +7,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -44,9 +46,11 @@ public class LLMGateway {
         this.baseUrl = baseUrl;
         this.objectMapper = objectMapper;
 
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout((int) Duration.ofSeconds(timeoutSeconds).toMillis());
-        factory.setReadTimeout((int) Duration.ofSeconds(timeoutSeconds).toMillis());
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(timeoutSeconds))
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(Duration.ofSeconds(timeoutSeconds));
         this.http = RestClient.builder().requestFactory(factory).build();
     }
 
@@ -94,17 +98,7 @@ public class LLMGateway {
         );
 
         try {
-            String responseJson = http.post()
-                    .uri(url)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(body)
-                    .retrieve()
-                    .body(String.class);
-
-            if (responseJson == null || responseJson.isBlank()) {
-                throw new LLMIntegrationException("Empty response from Gemini API");
-            }
-
+            String responseJson = executePost(url, body, null, "Gemini API");
             JsonNode root = objectMapper.readTree(responseJson);
             JsonNode textNode = root.path("candidates").path(0).path("content").path("parts").path(0).path("text");
             if (textNode.isMissingNode() || textNode.asText().isBlank()) {
@@ -134,19 +128,7 @@ public class LLMGateway {
         );
 
         try {
-            RestClient.RequestBodySpec request = http.post()
-                    .uri(url)
-                    .contentType(MediaType.APPLICATION_JSON);
-
-            if (apiKey != null && !apiKey.isBlank()) {
-                request = request.header("Authorization", "Bearer " + apiKey);
-            }
-
-            String responseJson = request.body(body).retrieve().body(String.class);
-            if (responseJson == null || responseJson.isBlank()) {
-                throw new LLMIntegrationException("Empty response from LLM provider " + provider);
-            }
-
+            String responseJson = executePost(url, body, apiKey, provider + " API");
             JsonNode root = objectMapper.readTree(responseJson);
             JsonNode contentNode = root.path("choices").path(0).path("message").path("content");
             if (contentNode.isMissingNode() || contentNode.asText().isBlank()) {
@@ -159,5 +141,35 @@ public class LLMGateway {
             log.warn("{} API call failed: {}", provider, ex.getMessage());
             throw new LLMIntegrationException(provider + " API request failed: " + ex.getMessage(), ex);
         }
+    }
+
+    private String executePost(String url, Map<String, Object> body, String bearerToken, String label) {
+        RestClient.RequestBodySpec request = http.post()
+                .uri(url)
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON);
+
+        if (bearerToken != null && !bearerToken.isBlank()) {
+            request = request.header("Authorization", "Bearer " + bearerToken);
+        }
+
+        return request.body(body).exchange((req, res) -> {
+            byte[] rawBytes = res.getBody().readAllBytes();
+            String payload = new String(rawBytes, StandardCharsets.UTF_8);
+            if (res.getStatusCode().isError()) {
+                String msg = String.format(
+                        "%s HTTP %d (%s): %s",
+                        label,
+                        res.getStatusCode().value(),
+                        res.getHeaders().getContentType(),
+                        payload.length() > 400 ? payload.substring(0, 400) : payload);
+                log.warn(msg);
+                throw new LLMIntegrationException(msg);
+            }
+            if (payload.isBlank()) {
+                throw new LLMIntegrationException("Empty response from " + label);
+            }
+            return payload;
+        });
     }
 }

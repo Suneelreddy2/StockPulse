@@ -160,12 +160,13 @@ export default function ProductsPage({
                             min="1"
                             max={Math.max(1, product.stockLevel)}
                             value={getQty(product.id)}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const parsed = parseInt(e.target.value, 10);
                               setOrderQuantities({
                                 ...orderQuantities,
-                                [product.id]: Math.max(1, parseInt(e.target.value || '1', 10)),
-                              })
-                            }
+                                [product.id]: Number.isNaN(parsed) ? 1 : Math.max(1, parsed),
+                              });
+                            }}
                             className="w-12 rounded-l-md border-r border-slate-200 px-1.5 py-1 text-center text-xs focus:outline-none"
                             title="Order quantity"
                           />

@@ -36,7 +36,7 @@ Order / Stock Mutation (POST /products/{id}/orders, PATCH /products/{id}/stock)
 
 - **Backend:** Java 17+, Spring Boot 3.3.5, Spring Data JPA, Spring Web, Spring Validation, Spring Events (`@Async` + `@TransactionalEventListener`), H2 In-Memory Database, Maven
 - **Frontend:** React 18, Vite, Tailwind CSS, Axios, Recharts, Lucide Icons
-- **AI:** Google Gemini API (`gemini-1.5-flash` via configurable `LLMGateway`), with deterministic Rule-Based fallback
+- **AI:** Google Gemini API (`gemini-2.5-flash` via configurable `LLMGateway`), with deterministic Rule-Based fallback
 
 ---
 
